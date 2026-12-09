@@ -2,12 +2,16 @@ require_relative "../../aoc_input"
 
 input = get_input(2026, 9)
 
-DIRECTIONS = [
-  [0, 1,  ["|", "F", "7"], ["|", "L", "J"]],
-  [0, -1, ["|", "L", "J"], ["|", "F", "7"]],
-  [1, 0,  ["-", "F", "L"], ["-", "7", "J"]],
-  [-1, 0, ["-", "7", "J"], ["-", "F", "L"]],
-].freeze
+CARDINALS = [[0, 1], [0, -1], [1, 0], [-1, 0]].freeze
+
+PIPE_EDGES = {
+  "|" => [[0, -1], [0, 1]],
+  "-" => [[-1, 0], [1, 0]],
+  "L" => [[0, -1], [1, 0]],
+  "J" => [[0, -1], [-1, 0]],
+  "7" => [[0, 1], [-1, 0]],
+  "F" => [[0, 1], [1, 0]],
+}.freeze
 
 PRINT_TIMES = {
   "|" => 2,
@@ -30,65 +34,7 @@ def parse_input(input)
   board
 end
 
-def get_candidates(required, open_spots)
-  if required.size == 2
-    required.inject(:&)
-  elsif (required.size + open_spots.size) == 2
-    (required + open_spots).inject(:&)
-  else
-    []
-  end
-end
-
-def check_adjacent(board, x, y)
-  required = []
-  open_spots = []
-
-  DIRECTIONS.each do |(dx, dy, my_pipes, neighbor_pipes)|
-    neighbor = board[[x + dx, y + dy]]
-    next if neighbor.nil? || neighbor == "#"
-
-    if neighbor == "."
-      open_spots << my_pipes
-    elsif neighbor_pipes.include?(neighbor)
-      required << my_pipes
-    end
-  end
-
-  candidates = get_candidates(required, open_spots)
-
-  candidates.one? ? candidates.first : nil
-end
-
-def solve_board(board)
-  loop do
-    changed = false
-
-    board.each do |coord, char|
-      next unless char == "."
-
-      solved_pipe = check_adjacent(board, *coord)
-      if solved_pipe
-        board[coord] = solved_pipe
-        changed = true
-      end
-    end
-
-    break unless changed
-  end
-end
-
-PIPE_EDGES = {
-  "|" => [[0, -1], [0, 1]],
-  "-" => [[-1, 0], [1, 0]],
-  "L" => [[0, -1], [1, 0]],
-  "J" => [[0, -1], [-1, 0]],
-  "7" => [[0, 1], [-1, 0]],
-  "F" => [[0, 1], [1, 0]],
-}.freeze
-
-def solve_elegant(board)
-  cells = board.reject { |_, v| v == "#" }.keys
+def collect_edges(board, cells)
   inc_edges = Hash.new { |h, k| h[k] = [] }
   edges = {}
 
@@ -96,92 +42,112 @@ def solve_elegant(board)
     [[1, 0], [0, 1]].each do |(dx, dy)|
       nb = [x + dx, y + dy]
       next unless board.key?(nb) && board[nb] != "#"
-      e = [[x, y], nb].sort
-      edges[e] = nil
-      inc_edges[[x, y]] << e
-      inc_edges[nb] << e
+
+      edge = [[x, y], nb].sort
+      edges[edge] = nil
+      inc_edges[[x, y]] << edge
+      inc_edges[nb] << edge
     end
   end
 
-  # Lock edges forced by initial pipes
+  [inc_edges, edges]
+end
+
+def build_graph(board)
+  cells = board.reject { |_, v| v == "#" }.keys
+
+  inc_edges, edges = collect_edges(board, cells)
+
   cells.each do |(x, y)|
-    ch = board[[x, y]]
-    next if ch == "."
-    req = PIPE_EDGES[ch]
-    [[0, 1], [0, -1], [1, 0], [-1, 0]].each do |(dx, dy)|
-      e = [[x, y], [x + dx, y + dy]].sort
-      next unless edges.key?(e)
-      val = req.include?([dx, dy])
-      return nil if !edges[e].nil? && edges[e] != val
-      edges[e] = val
+    char = board[[x, y]]
+    next if char == "."
+
+    CARDINALS.each do |(dx, dy)|
+      edge = [[x, y], [x + dx, y + dy]].sort
+      edges[edge] = PIPE_EDGES[char].include?([dx, dy]) if edges.key?(edge)
     end
   end
 
-  search = lambda do |st|
-    st = st.dup
-    parent = nil
-    find = ->(c) { parent[c] == c ? c : parent[c] = find.call(parent[c]) }
+  [cells, inc_edges, edges]
+end
 
-    loop do
-      changed = false
+def fill_forced_edges(cells, inc_edges, edges)
+  changed = false
 
-      # 1. Local degree-2 propagation
-      cells.each do |c|
-        inc = inc_edges[c]
-        on  = inc.count { |e| st[e] == true }
-        und = inc.select { |e| st[e].nil? }
-        return nil if on > 2 || on + und.size < 2
+  cells.each do |cell|
+    inc = inc_edges[cell]
+    on  = inc.count { |e| edges[e] == true }
+    und = inc.select { |e| edges[e].nil? }
+    return :invalid if on > 2 || on + und.size < 2
 
-        if on == 2 && !und.empty?
-          und.each { |e| st[e] = false }
-          changed = true
-        elsif on + und.size == 2 && !und.empty?
-          und.each { |e| st[e] = true }
-          changed = true
-        end
-      end
-
-      # 2. Union-Find: prune premature cycles AND forbid undecided edges that would close one!
-      parent = cells.each_with_object({}) { |c, h| h[c] = c }
-      on_edges = st.select { |_, v| v == true }.keys
-      on_edges.each do |(a, b)|
-        ra, rb = find.call(a), find.call(b)
-        if ra == rb
-          return on_edges.size == cells.size ? st : nil
-        end
-        parent[rb] = ra
-      end
-
-      if on_edges.size + 1 < cells.size
-        st.each do |(a, b), v|
-          next unless v.nil?
-          if find.call(a) == find.call(b)
-            st[[a, b]] = false
-            changed = true
-          end
-        end
-      end
-
-      break unless changed
+    if on == 2 && !und.empty?
+      und.each { |e| edges[e] = false }
+      changed = true
+    elsif on + und.size == 2 && !und.empty?
+      und.each { |e| edges[e] = true }
+      changed = true
     end
-
-    # 3. Pick an undecided edge touching a cell that already has 1 active edge
-    pick_cell = cells.find { |c| inc_edges[c].count { |e| st[e] == true } == 1 && inc_edges[c].any? { |e| st[e].nil? } }
-    pick = pick_cell ? inc_edges[pick_cell].find { |e| st[e].nil? } : st.key(nil)
-    return nil unless pick
-
-    search.call(st.merge(pick => true)) || search.call(st.merge(pick => false))
   end
 
-  final_edges = search.call(edges)
-  return nil unless final_edges
+  changed
+end
 
-  board.each_with_object({}) do |(coord, ch), out|
-    if ch == "#"
+def forbid_cycles(cells, edges)
+  parent = cells.each_with_object({}) { |c, h| h[c] = c }
+  find = ->(c) { parent[c] == c ? c : parent[c] = find.call(parent[c]) }
+  on_edges = edges.select { |_, v| v == true }.keys
+
+  on_edges.each do |(a, b)|
+    ra = find.call(a)
+    rb = find.call(b)
+
+    return (on_edges.size == cells.size ? :solved : :invalid) if ra == rb
+
+    parent[rb] = ra
+  end
+
+  return false if on_edges.size + 1 >= cells.size
+
+  changed = false
+  edges.each do |(a, b), val|
+    next unless val.nil? && find.call(a) == find.call(b)
+
+    edges[[a, b]] = false
+    changed = true
+  end
+
+  changed
+end
+
+def search_loop(cells, inc_edges, edges)
+  st = edges.dup
+
+  loop do
+    deg_res = fill_forced_edges(cells, inc_edges, st)
+    return nil if deg_res == :invalid
+
+    cyc_res = forbid_cycles(cells, st)
+    return st if cyc_res == :solved
+    return nil if cyc_res == :invalid
+
+    break unless deg_res || cyc_res
+  end
+
+  pick_cell = cells.find { |c| inc_edges[c].count { |e| st[e] == true } == 1 && inc_edges[c].any? { |e| st[e].nil? } }
+  pick = pick_cell ? inc_edges[pick_cell].find { |e| st[e].nil? } : st.key(nil)
+  return nil unless pick
+
+  search_loop(cells, inc_edges, st.merge(pick => true)) ||
+    search_loop(cells, inc_edges, st.merge(pick => false))
+end
+
+def edges_to_board(board, edges)
+  board.each_with_object({}) do |(coord, char), out|
+    if char == "#"
       out[coord] = "#"
     else
-      dirs = [[0, 1], [0, -1], [1, 0], [-1, 0]].select { |(dx, dy)| final_edges[[coord, [coord[0] + dx, coord[1] + dy]].sort] == true }
-      out[coord] = PIPE_EDGES.key(dirs) || PIPE_EDGES.key(dirs.reverse)
+      dirs = CARDINALS.select { |(dx, dy)| edges[[coord, [coord[0] + dx, coord[1] + dy]].sort] == true }
+      out[coord] = PIPE_EDGES.key(dirs) || PIPE_EDGES.key(dirs.reverse) || "."
     end
   end
 end
@@ -205,10 +171,11 @@ def print_board(board)
 end
 
 board = parse_input(input)
-solve_board(board)
+cells, inc_edges, edges = build_graph(board)
 
-puts print_time(board)
+board_pt1 = edges.dup
+loop { break unless fill_forced_edges(cells, inc_edges, board_pt1) == true }
+puts print_time(edges_to_board(board, board_pt1))
 
-board_pt2 = solve_elegant(board)
-
-puts print_time(board_pt2)
+board_pt2 = search_loop(cells, inc_edges, edges)
+puts print_time(edges_to_board(board, board_pt2))
